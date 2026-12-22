@@ -1,0 +1,461 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Lantern Drift</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Syne:wght@700;800&family=IBM+Plex+Mono:wght@400;600&display=swap">
+<style>
+/* Layout: full-bleed canvas of open water; a thin HUD floats on the top edge; one card in the middle for start, pause and game over.
+   Single dark look on purpose: the game takes place in the deep sea. */
+:root {
+  --abyss: #03111a;
+  --trench: #0b2635;
+  --lantern: #ffc86b;
+  --plankton: #7ef0e0;
+  --jelly: #ff7ab6;
+  --ink: #dbe9ee;
+  --mute: #7d9aa6;
+  --panel: rgba(8, 30, 42, 0.82);
+  --font-display: 'Syne', 'Avenir Next', 'Segoe UI', sans-serif;
+  --font-data: 'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, monospace;
+  color-scheme: dark;
+}
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { height: 100%; }
+body {
+  margin: 0;
+  background: var(--abyss);
+  color: var(--ink);
+  font-family: var(--font-data);
+  overflow: hidden;
+  -webkit-user-select: none;
+  user-select: none;
+}
+#game { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: crosshair; }
+
+.hud {
+  position: fixed; top: 0; left: 0; right: 0;
+  padding-top: calc(env(safe-area-inset-top, 0px) + 14px);
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  display: flex; flex-wrap: wrap; align-items: flex-start; gap: 12px 28px;
+  pointer-events: none;
+  font-variant-numeric: tabular-nums;
+}
+.stat { display: flex; flex-direction: column; gap: 2px; }
+.stat .label { font-size: 0.68rem; letter-spacing: 0.16em; text-transform: uppercase; color: var(--mute); }
+.stat .value { font-size: 1.35rem; font-weight: 600; color: var(--ink); }
+.stat.depth .value { color: var(--lantern); }
+.stat.light { margin-left: auto; min-width: 120px; }
+.meter { width: 140px; max-width: 34vw; height: 8px; border-radius: 4px; background: rgba(125, 154, 166, 0.22); overflow: hidden; margin-top: 7px; }
+.meter > i { display: block; height: 100%; width: 100%; background: var(--lantern); transform-origin: left; transition: background-color 0.2s; }
+.meter.low > i { background: var(--jelly); }
+
+.stage {
+  position: fixed; inset: 0;
+  display: grid; place-items: center;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  pointer-events: none;
+}
+.card {
+  pointer-events: auto;
+  width: 100%; max-width: 380px;
+  background: var(--panel);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+  border: 1px solid rgba(255, 200, 107, 0.22);
+  border-radius: 14px;
+  padding: 26px 24px 22px;
+  display: flex; flex-direction: column; gap: 10px;
+}
+.eyebrow { font-size: 0.72rem; letter-spacing: 0.16em; text-transform: uppercase; color: var(--plankton); margin: 0; }
+.card h1 {
+  font-family: var(--font-display); font-weight: 800;
+  font-size: clamp(2.3rem, 9vw, 3.2rem); line-height: 1;
+  letter-spacing: -0.02em; color: var(--lantern);
+  margin: 0; text-wrap: balance;
+}
+.card p { margin: 0; line-height: 1.55; font-size: 0.86rem; color: var(--ink); }
+.card .hint { color: var(--mute); font-size: 0.76rem; }
+.card button {
+  margin-top: 8px; align-self: flex-start;
+  font: 700 1rem var(--font-display);
+  color: var(--abyss); background: var(--lantern);
+  border: 0; border-radius: 999px; padding: 12px 24px; cursor: pointer;
+  transition: filter 0.15s, transform 0.15s;
+}
+.card button:hover { filter: brightness(1.08); transform: translateY(-1px); }
+.card button:focus-visible { outline: 2px solid var(--plankton); outline-offset: 3px; }
+@media (prefers-reduced-motion: reduce) { .card button { transition: none; } }
+</style>
+</head>
+<body>
+
+<canvas id="game" aria-label="Lantern Drift game area"></canvas>
+
+<div class="hud" aria-live="off">
+  <div class="stat depth"><span class="label">Depth</span><span class="value" id="hudDepth">0 m</span></div>
+  <div class="stat"><span class="label">Plankton</span><span class="value" id="hudScore">0</span></div>
+  <div class="stat"><span class="label">Deepest</span><span class="value" id="hudBest">–</span></div>
+  <div class="stat light"><span class="label">Lure light</span><div class="meter" id="meter"><i id="lightFill"></i></div></div>
+</div>
+
+<div class="stage">
+  <div class="card" id="card" role="dialog" aria-labelledby="cardTitle">
+    <p class="eyebrow" id="cardEyebrow">A deep-sea dive</p>
+    <h1 id="cardTitle">Lantern Drift</h1>
+    <p id="cardText">Your lure is the only light down here, and it fades as you sink. Eat glowing plankton to keep it burning. Stay clear of the jellyfish.</p>
+    <p class="hint" id="cardHint">Move with the mouse, a finger or the arrow keys. Press P to pause.</p>
+    <button id="cardBtn" type="button">Start dive</button>
+  </div>
+</div>
+
+<script>
+(() => {
+  const cvs = document.getElementById('game');
+  const ctx = cvs.getContext('2d');
+  const $ = id => document.getElementById(id);
+  const ui = {
+    depth: $('hudDepth'), score: $('hudScore'), best: $('hudBest'),
+    meter: $('meter'), fill: $('lightFill'),
+    card: $('card'), eyebrow: $('cardEyebrow'), title: $('cardTitle'),
+    text: $('cardText'), hint: $('cardHint'), btn: $('cardBtn'),
+  };
+  const css = getComputedStyle(document.documentElement);
+  const C = {};
+  ['abyss', 'trench', 'lantern', 'plankton', 'jelly', 'ink'].forEach(k => C[k] = css.getPropertyValue('--' + k).trim());
+
+  const BEST_KEY = 'lantern-drift-best';
+  let best = 0;
+  try { best = Number(localStorage.getItem(BEST_KEY)) || 0; } catch (e) {}
+
+  let W = 0, H = 0, DPR = 1, bg = null;
+  function resize() {
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    W = window.innerWidth; H = window.innerHeight;
+    cvs.width = Math.round(W * DPR); cvs.height = Math.round(H * DPR);
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    bg = ctx.createLinearGradient(0, 0, 0, H);
+    bg.addColorStop(0, C.trench); bg.addColorStop(1, C.abyss);
+  }
+
+  const rand = (a, b) => a + Math.random() * (b - a);
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+  const S = {
+    mode: 'attract', paused: false, t: 0, depth: 0, score: 0, light: 0.85, cause: '', newBest: false,
+    p: { x: 0, y: 0, vx: 0, vy: 0, facing: 1, tilt: 0 },
+    plankton: [], jellies: [], snow: [], pops: [], spawnP: 0, spawnJ: 0,
+  };
+  const keys = { left: false, right: false, up: false, down: false };
+  let target = null;
+
+  const mkPlankton = y => ({ x: rand(20, W - 20), y, r: rand(2.2, 3.6), ph: rand(0, 6.28) });
+  const mkJelly = y => {
+    const r = rand(14, 26);
+    return { x0: rand(r, W - r), x: 0, y, r, amp: rand(10, 40), f: rand(0.4, 0.9), ph: rand(0, 6.28), rise: rand(0, 25) };
+  };
+
+  function seedField() {
+    S.snow = Array.from({ length: Math.round(W * H / 14000) + 20 }, () => ({ x: rand(0, W), y: rand(0, H), z: rand(0.15, 0.5), s: rand(1, 2.2), ph: rand(0, 6.28) }));
+    S.plankton = Array.from({ length: 14 }, () => mkPlankton(rand(40, H)));
+    S.jellies = Array.from({ length: 3 }, () => mkJelly(rand(H * 0.2, H)));
+    S.p.x = W / 2; S.p.y = H * 0.42;
+  }
+
+  const speed = () => Math.min(50 + S.depth * 0.12, 210);
+  const meters = () => Math.floor(S.depth);
+
+  function lurePos() {
+    const p = S.p, a = p.facing > 0 ? p.tilt : -p.tilt;
+    const lx = 24 * p.facing, ly = -15;
+    return { x: p.x + lx * Math.cos(a) - ly * Math.sin(a), y: p.y + lx * Math.sin(a) + ly * Math.cos(a) };
+  }
+
+  function update(dt) {
+    const sp = speed();
+    S.t += dt;
+    const playing = S.mode === 'play';
+
+    for (const f of S.snow) {
+      f.y -= sp * f.z * dt;
+      f.x += Math.sin(S.t * 0.5 + f.ph) * 6 * dt;
+      if (f.y < -4) { f.y = H + 4; f.x = rand(0, W); }
+    }
+
+    S.spawnP -= dt;
+    if (S.spawnP <= 0) {
+      S.plankton.push(mkPlankton(H + 20));
+      S.spawnP = rand(0.22, 0.5) * (playing ? 1 + S.depth / 900 : 1);
+    }
+    S.spawnJ -= dt;
+    if (S.spawnJ <= 0) {
+      S.jellies.push(mkJelly(H + 70));
+      S.spawnJ = Math.max(0.45, 2.2 - S.depth / 220) * rand(0.7, 1.3);
+    }
+
+    for (const pl of S.plankton) { pl.y -= sp * 0.9 * dt; pl.x += Math.sin(S.t * 1.7 + pl.ph) * 10 * dt; }
+    S.plankton = S.plankton.filter(pl => pl.y > -30);
+    for (const j of S.jellies) { j.y -= (sp * 0.75 + j.rise) * dt; j.x = j.x0 + Math.sin(S.t * j.f + j.ph) * j.amp; }
+    S.jellies = S.jellies.filter(j => j.y > -j.r * 4);
+    for (const pop of S.pops) pop.life -= dt;
+    S.pops = S.pops.filter(pop => pop.life > 0);
+
+    // Steering
+    const p = S.p, MAX = 340;
+    let dvx = 0, dvy = 0;
+    if (S.mode === 'attract') {
+      const tx = W / 2 + Math.sin(S.t * 0.6) * W * 0.15, ty = H * 0.42 + Math.sin(S.t * 1.1) * 24;
+      dvx = (tx - p.x) * 3; dvy = (ty - p.y) * 3;
+    } else if (playing) {
+      const dx = (keys.right ? 1 : 0) - (keys.left ? 1 : 0), dy = (keys.down ? 1 : 0) - (keys.up ? 1 : 0);
+      if (dx || dy) { const m = Math.hypot(dx, dy); dvx = dx / m * MAX; dvy = dy / m * MAX; }
+      else if (target) {
+        dvx = (target.x - p.x) * 5; dvy = (target.y - p.y) * 5;
+        const m = Math.hypot(dvx, dvy);
+        if (m > MAX) { dvx *= MAX / m; dvy *= MAX / m; }
+      }
+    }
+    const k = 1 - Math.exp(-8 * dt);
+    p.vx += (dvx - p.vx) * k; p.vy += (dvy - p.vy) * k;
+    p.x = clamp(p.x + p.vx * dt, 20, W - 20);
+    p.y = clamp(p.y + p.vy * dt, 20, H - 20);
+    if (p.vx > 12) p.facing = 1; else if (p.vx < -12) p.facing = -1;
+    p.tilt += (clamp(p.vy / 450, -0.6, 0.6) - p.tilt) * k;
+
+    if (!playing) { if (S.mode === 'attract') S.light = 0.85; return; }
+
+    S.depth += sp * dt / 18;
+    S.light -= (0.065 + Math.min(S.depth / 3000, 0.07)) * dt;
+
+    const mouth = { x: p.x + 10 * p.facing, y: p.y };
+    S.plankton = S.plankton.filter(pl => {
+      if (Math.hypot(pl.x - mouth.x, pl.y - mouth.y) < 18 + pl.r) {
+        S.score++; S.light = Math.min(1, S.light + 0.14);
+        S.pops.push({ x: pl.x, y: pl.y, life: 0.4 });
+        return false;
+      }
+      return true;
+    });
+
+    for (const j of S.jellies) {
+      const bell = Math.hypot(p.x - j.x, p.y - j.y) < j.r * 0.85 + 9;
+      const tent = Math.abs(p.x - j.x) < j.r * 0.55 && p.y > j.y && p.y < j.y + j.r * 2.4;
+      if (bell || tent) return endDive('sting');
+    }
+    if (S.light <= 0) { S.light = 0; endDive('light'); }
+  }
+
+  function drawJelly(j, rimOnly) {
+    const pulse = Math.sin(S.t * 3 + j.ph);
+    const rx = j.r * (1 + pulse * 0.08), ry = j.r * (0.78 - pulse * 0.06);
+    ctx.beginPath();
+    ctx.ellipse(j.x, j.y, rx, ry, 0, Math.PI, 0);
+    ctx.quadraticCurveTo(j.x, j.y + ry * 0.35, j.x - rx, j.y);
+    if (rimOnly) {
+      ctx.globalAlpha = 0.22; ctx.strokeStyle = C.jelly; ctx.lineWidth = 1.2; ctx.stroke();
+      ctx.globalAlpha = 1; return;
+    }
+    ctx.globalAlpha = 0.5; ctx.fillStyle = C.jelly; ctx.fill();
+    ctx.globalAlpha = 0.9; ctx.strokeStyle = C.jelly; ctx.lineWidth = 1.5; ctx.stroke();
+    ctx.globalAlpha = 0.6; ctx.lineWidth = 1.3;
+    for (let i = 0; i < 4; i++) {
+      const x0 = j.x - rx * 0.6 + i * (rx * 1.2 / 3);
+      ctx.beginPath(); ctx.moveTo(x0, j.y + 2);
+      for (let s = 1; s <= 6; s++) {
+        ctx.lineTo(x0 + Math.sin(S.t * 3 + s * 0.8 + i) * 4 * (s / 6), j.y + s * j.r * 0.4);
+      }
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function withFish(fn) {
+    const p = S.p;
+    ctx.save();
+    ctx.translate(p.x, p.y);
+    ctx.rotate(p.facing > 0 ? p.tilt : -p.tilt);
+    ctx.scale(p.facing, 1);
+    fn();
+    ctx.restore();
+  }
+
+  function drawFish() {
+    withFish(() => {
+      const wag = Math.sin(S.t * 10) * 3;
+      ctx.fillStyle = '#3d6f80';
+      ctx.beginPath(); ctx.moveTo(-13, 0); ctx.lineTo(-25, -8 + wag); ctx.lineTo(-25, 8 + wag); ctx.closePath(); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(0, 0, 16, 10, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#2a5263';
+      ctx.beginPath(); ctx.ellipse(1, 4, 12, 5, 0, 0, Math.PI); ctx.fill();
+      ctx.fillStyle = C.ink;
+      ctx.beginPath(); ctx.arc(8, -3, 2.6, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = C.abyss;
+      ctx.beginPath(); ctx.arc(8.8, -3, 1.3, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = '#3d6f80'; ctx.lineWidth = 1.6;
+      ctx.beginPath(); ctx.moveTo(6, -9); ctx.quadraticCurveTo(14, -22, 24, -15); ctx.stroke();
+    });
+  }
+
+  function draw() {
+    ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
+
+    ctx.fillStyle = 'rgba(180, 220, 230, 0.3)';
+    for (const f of S.snow) ctx.fillRect(f.x, f.y, f.s, f.s);
+
+    ctx.fillStyle = C.plankton;
+    for (const pl of S.plankton) {
+      const tw = 0.7 + Math.sin(S.t * 4 + pl.ph) * 0.3;
+      ctx.globalAlpha = 0.18 * tw; ctx.beginPath(); ctx.arc(pl.x, pl.y, pl.r * 3.2, 0, Math.PI * 2); ctx.fill();
+      ctx.globalAlpha = 0.95; ctx.beginPath(); ctx.arc(pl.x, pl.y, pl.r, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+    for (const j of S.jellies) drawJelly(j, false);
+    if (S.mode !== 'over' || S.cause !== 'sting' || Math.floor(S.t * 8) % 2) drawFish();
+
+    // Darkness outside the lure's light
+    const L = lurePos();
+    let R = 60 + S.light * Math.min(W, H) * 0.34;
+    if (S.mode === 'play' && S.light < 0.2) R *= 0.9 + Math.random() * 0.1;
+    const dark = ctx.createRadialGradient(L.x, L.y, R * 0.2, L.x, L.y, R);
+    dark.addColorStop(0, 'rgba(2, 10, 16, 0)');
+    dark.addColorStop(0.6, 'rgba(2, 10, 16, 0.45)');
+    dark.addColorStop(1, 'rgba(2, 10, 16, 0.95)');
+    ctx.fillStyle = dark; ctx.fillRect(0, 0, W, H);
+
+    // Bioluminescence still shows through the dark
+    ctx.fillStyle = C.plankton; ctx.globalAlpha = 0.6;
+    for (const pl of S.plankton) { ctx.beginPath(); ctx.arc(pl.x, pl.y, 1.5, 0, Math.PI * 2); ctx.fill(); }
+    ctx.globalAlpha = 1;
+    for (const j of S.jellies) drawJelly(j, true);
+
+    ctx.strokeStyle = C.plankton; ctx.lineWidth = 1.5;
+    for (const pop of S.pops) {
+      const t = 1 - pop.life / 0.4;
+      ctx.globalAlpha = 1 - t; ctx.beginPath(); ctx.arc(pop.x, pop.y, 4 + t * 16, 0, Math.PI * 2); ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+
+    // The lure bulb
+    if (S.light > 0) {
+      const glow = ctx.createRadialGradient(L.x, L.y, 0, L.x, L.y, 14);
+      glow.addColorStop(0, C.lantern); glow.addColorStop(1, 'rgba(255, 200, 107, 0)');
+      ctx.fillStyle = glow; ctx.beginPath(); ctx.arc(L.x, L.y, 14, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#fff4dc'; ctx.beginPath(); ctx.arc(L.x, L.y, 3, 0, Math.PI * 2); ctx.fill();
+    }
+  }
+
+  let shown = { depth: -1, score: -1, best: -1 };
+  function updateHud() {
+    const m = meters();
+    if (m !== shown.depth) { ui.depth.textContent = m + ' m'; shown.depth = m; }
+    if (S.score !== shown.score) { ui.score.textContent = S.score; shown.score = S.score; }
+    if (best !== shown.best) { ui.best.textContent = best ? best + ' m' : '–'; shown.best = best; }
+    ui.fill.style.transform = 'scaleX(' + S.light.toFixed(3) + ')';
+    ui.meter.classList.toggle('low', S.mode === 'play' && S.light < 0.25);
+  }
+
+  function showCard(kind) {
+    ui.card.hidden = false;
+    if (kind === 'attract') {
+      ui.eyebrow.textContent = 'A deep-sea dive';
+      ui.title.textContent = 'Lantern Drift';
+      ui.text.textContent = 'Your lure is the only light down here, and it fades as you sink. Eat glowing plankton to keep it burning. Stay clear of the jellyfish.';
+      ui.hint.hidden = false;
+      ui.btn.textContent = 'Start dive';
+    } else if (kind === 'over') {
+      ui.eyebrow.textContent = S.cause === 'sting' ? 'Stung by a jellyfish' : 'Your light went out';
+      ui.title.textContent = meters() + ' m';
+      ui.text.textContent = S.score + ' plankton eaten. ' + (S.newBest ? 'That is your deepest dive.' : 'Your deepest dive is ' + best + ' m.');
+      ui.hint.hidden = true;
+      ui.btn.textContent = 'Dive again';
+    } else if (kind === 'paused') {
+      ui.eyebrow.textContent = 'Paused';
+      ui.title.textContent = meters() + ' m';
+      ui.text.textContent = 'Your dive is on hold. Nothing runs while paused.';
+      ui.hint.hidden = true;
+      ui.btn.textContent = 'Resume';
+    }
+    ui.btn.focus({ preventScroll: true });
+  }
+
+  function startDive() {
+    S.mode = 'play'; S.paused = false;
+    S.depth = 0; S.score = 0; S.light = 1; S.newBest = false;
+    S.p.vx = S.p.vy = 0; S.p.x = W / 2; S.p.y = H * 0.4;
+    S.jellies = S.jellies.filter(j => j.y > H * 0.75);
+    target = null;
+    ui.card.hidden = true;
+    startLoop();
+  }
+
+  function endDive(cause) {
+    S.mode = 'over'; S.cause = cause;
+    const m = meters();
+    if (m > best) {
+      best = m; S.newBest = true;
+      try { localStorage.setItem(BEST_KEY, String(best)); } catch (e) {}
+    }
+    showCard('over');
+  }
+
+  function pause() {
+    if (S.mode !== 'play' || S.paused) return;
+    S.paused = true; stopLoop(); draw(); updateHud(); showCard('paused');
+  }
+  function resume() {
+    S.paused = false; ui.card.hidden = true; startLoop();
+  }
+
+  ui.btn.addEventListener('click', () => {
+    if (S.paused) resume(); else startDive();
+  });
+
+  // Loop: stops fully when paused or when the tab is hidden, so an idle game costs nothing.
+  let raf = 0, last = 0;
+  function frame(ts) {
+    raf = requestAnimationFrame(frame);
+    const dt = Math.min((ts - last) / 1000, 0.05);
+    last = ts;
+    if (dt > 0) update(dt);
+    draw(); updateHud();
+  }
+  function startLoop() { if (!raf && !document.hidden) { last = performance.now(); raf = requestAnimationFrame(frame); } }
+  function stopLoop() { cancelAnimationFrame(raf); raf = 0; }
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) { pause(); stopLoop(); }
+    else if (!S.paused) startLoop();
+  });
+  window.addEventListener('blur', pause);
+  window.addEventListener('resize', () => { resize(); if (!raf) draw(); });
+
+  function setTarget(e) {
+    if (S.mode !== 'play' || S.paused) return;
+    target = { x: e.clientX, y: e.clientY - (e.pointerType === 'touch' ? 50 : 0) };
+  }
+  cvs.addEventListener('pointermove', setTarget);
+  cvs.addEventListener('pointerdown', setTarget);
+
+  const KEYMAP = { ArrowLeft: 'left', a: 'left', A: 'left', ArrowRight: 'right', d: 'right', D: 'right', ArrowUp: 'up', w: 'up', W: 'up', ArrowDown: 'down', s: 'down', S: 'down' };
+  window.addEventListener('keydown', e => {
+    if (KEYMAP[e.key]) { keys[KEYMAP[e.key]] = true; if (S.mode === 'play') e.preventDefault(); }
+    if ((e.key === 'p' || e.key === 'P' || e.key === 'Escape') && S.mode === 'play') { S.paused ? resume() : pause(); }
+  });
+  window.addEventListener('keyup', e => { if (KEYMAP[e.key]) keys[KEYMAP[e.key]] = false; });
+
+  resize();
+  seedField();
+  updateHud();
+  draw();
+  showCard('attract');
+  startLoop();
+})();
+</script>
+</body>
+</html>
